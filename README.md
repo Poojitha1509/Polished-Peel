@@ -20,7 +20,7 @@ come from live Inngest runs over Inngest Realtime. There is no database.
 
 ## Light all 12 bulbs
 
-1. Add a customer in any shoes except the Croc, with the code `LETSGO`.
+1. Add a customer in any shoes except the Croc, with the code `LETSGO`. (This code implies that the person made an appointment & prepaid, so they can skip the line) 
 2. Mash **MORE SHINE** on their ticket.
 3. Approve the shine and report on the laces. Appointments are prepaid, so there is no bill.
 
