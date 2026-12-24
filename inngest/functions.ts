@@ -495,7 +495,7 @@ export const barefootExit = inngest.createFunction(
     triggers: [
       {
         event: "inngest/function.cancelled",
-        if: 'event.data.function_id == "the-shoe-must-go-on-serve-customer"',
+        if: 'event.data.function_id == "polished-peel-serve-customer"',
       },
     ],
   },

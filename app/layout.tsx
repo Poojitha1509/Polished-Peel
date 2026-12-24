@@ -6,7 +6,7 @@ const display = Fredoka({ subsets: ["latin"], variable: "--display" });
 const body = Figtree({ subsets: ["latin"], variable: "--body" });
 
 export const metadata: Metadata = {
-  title: "The Shoe Must Go On",
+  title: "Polished Peel",
   description: "Two polishers and twelve workflow primitives shine one pair of shoes.",
 };
 

@@ -1,8 +1,10 @@
-# The Shoe Must Go On
+# Polished Peel
 
 Two polishers and twelve workflow primitives shine one pair of shoes.
 
-**Try it:** https://the-shoe-must-go-on.vercel.app
+**Try it:** https://polished-peel.vercel.app
+
+**Code tour:** [where and why each primitive is used](#the-twelve-primitives-where-and-why)
 
 Built for [12 Days of Weird Workflows](https://www.inngest.com/12-days-of-workflows) by Inngest and CodeTV.
 
@@ -26,24 +28,94 @@ come from live Inngest runs over Inngest Realtime. There is no database.
 Add a customer without a code to see the payment step. Press **Add 3 auto walk-ins** to see lines,
 turns and priority; walk-ins approve and pay by themselves. Then bring a Croc, or leave barefoot halfway through.
 
-## The twelve moving parts
+## The twelve primitives: where and why
 
-All of them are in [`inngest/functions.ts`](inngest/functions.ts).
+All of the workflow code is in [`inngest/functions.ts`](inngest/functions.ts). One customer's visit
+moves through it like this:
 
-| Day | Primitive | In the shop |
-| --- | --- | --- |
-| 1 | Durable steps | One dropped cloth is fetched again. Polish, brush and laces are already saved. |
-| 2 | Fail fast | A Croc throws `NonRetriableError`. A dropped cloth throws `RetryAfterError` with an exact comeback time. |
-| 3 | Invoke | No polish left? `step.invoke` the stock room, which has 10 retries of its own. |
-| 4 | Wait for event | The visit pauses until you approve the shine, and again until you pay, unless the appointment was prepaid. |
-| 5 | Sleep and cancel | Polish dries during `step.sleep`. Leaving barefoot cancels every run for that customer. |
-| 6 | Concurrency keys | Each polisher serves one customer at a time, per visitor's shop. |
-| 7 | Throttling | The stock room opens at most 3 times per 15 seconds. |
-| 8 | Debounce | Any number of MORE SHINE clicks becomes one extra coat. |
-| 9 | Fan-out | Four supplies become four events and four parallel runs. |
-| 10 | Priority | `LETSGO` appointments go ahead of walk-ins waiting for a polisher. |
-| 11 | Batching | Used supplies are restocked in one delivery. |
-| 12 | Agent Evals | Bunny ears vs. loop-and-swoop, scored by whether the laces held. |
+```
+customer/arrived
+  └─ serve-customer
+       ├─ inspect-shoes ............ fail fast on Crocs
+       ├─ invoke stock-room ........ only if the polish shelf is empty (throttled)
+       ├─ fan out 4 × fetch-supply . the used supplies are restocked in batches
+       ├─ invoke polish-pair ....... one customer per polisher, appointments first
+       ├─ sleep 4s ................. the fan dries the shoes
+       ├─ wait for approval ........ "redo" goes back to polish-pair, up to 3 rounds
+       ├─ experiment ............... which knot?
+       ├─ wait for payment ......... skipped for prepaid appointments
+       └─ score-laces (deferred) ... did the knot hold?
+```
+
+### 1. Durable steps
+- **Where:** `step.run` in every function. The clearest example is `take-from-shelf` in `fetch-supply`.
+- **Why:** Finished work is saved, so a failure repeats only the part that failed. When a cloth is dropped,
+  only the cloth is fetched again; the polish, brush and laces stay on the bench.
+
+### 2. Fail fast
+- **Where:** `inspect-shoes` in `serve-customer` throws `NonRetriableError`. `fetch-supply` and `stock-room`
+  throw `RetryAfterError`.
+- **Why:** The two failures need opposite treatment. No number of retries turns a Croc into leather, so
+  that run stops at once. A dropped cloth is worth retrying, and the error says exactly when: in 2 seconds.
+
+### 3. Invoke
+- **Where:** `step.invoke("refill-polish")` calls `stock-room`, and `step.invoke("polish-1")` calls `polish-pair`,
+  both from `serve-customer`.
+- **Why:** The visit needs the result before it can go on, but each job needs its own rules. The stock room
+  has a sticky door, so it gets 10 retries and a throttle. The polishers get concurrency and priority.
+
+### 4. Wait for event
+- **Where:** `wait-for-approval` and `wait-for-payment` in `serve-customer`. The visit also uses it to wait for
+  its four supplies.
+- **Why:** Only a person can judge a shine. The run pauses for up to 30 minutes without holding a server
+  open, and nothing is boxed until the answer arrives.
+
+### 5. Sleep and cancel
+- **Where:** `step.sleep("let-polish-dry")` in `serve-customer`. `cancelOn` is set on `serve-customer`,
+  `polish-pair`, `fetch-supply` and `stock-room`.
+- **Why:** Polish needs time, not a busy server. And if a customer leaves barefoot, one event stops their
+  visit and any polishing, fetching or refilling still under way. `barefoot-exit` listens for Inngest's own
+  cancellation event to say goodbye.
+
+### 6. Concurrency keys
+- **Where:** `concurrency: { key: sid + polisher, limit: 1 }` on `polish-pair`.
+- **Why:** Sipi and Missi have one pair of hands each. The key gives each polisher their own line, and
+  including the shop ID means one visitor's rush never holds up another's.
+
+### 7. Throttling
+- **Where:** `throttle: { limit: 3, period: "15s" }` on `stock-room`, keyed by shop.
+- **Why:** A rush can empty the shelf for several customers at once. Throttling spaces out the trips and
+  keeps the extra requests waiting instead of dropping them.
+
+### 8. Debounce
+- **Where:** `debounce: { period: "2s", timeout: "10s" }` on `extra-shine`, keyed by customer.
+- **Why:** People mash buttons. Once the clicking stops for 2 seconds, all of it becomes one extra coat. The
+  timeout means a determined masher still gets served.
+
+### 9. Fan-out
+- **Where:** `step.sendEvent("send-four-runners")` in `serve-customer` starts four `fetch-supply` runs.
+- **Why:** The supplies don't depend on each other, so they are fetched at the same time and each can fail
+  alone. Every run is one piece of fruit on the slide.
+
+### 10. Priority
+- **Where:** `priority: { run: "event.data.vip ? 120 : 0" }` on `polish-pair`.
+- **Why:** Appointments (`LETSGO`) should beat people already waiting. The expression ranks them as if they
+  had joined the line 120 seconds earlier. It never interrupts a polish in progress.
+
+### 11. Batching
+- **Where:** `batchEvents: { maxSize: 5, timeout: "8s" }` on `restock-shelf`, keyed by shop.
+- **Why:** Every used supply sends an event, and a delivery per brush would be silly. Up to 5 used supplies,
+  or 8 seconds' worth, become one delivery.
+
+### 12. Agent Evals
+- **Where:** `group.experiment("lacing-technique")` and `step.score` in `serve-customer`, plus the deferred scorer
+  `score-laces`.
+- **Why:** Bunny ears or loop-and-swoop? Customers are split evenly between the knots, but whether a knot
+  holds is only known after a walk around the block. The scorer waits for that answer and records it
+  against the experiment, even though the visit has already finished. No AI model is involved; the same
+  tools would compare two prompts.
+
+### Two design notes
 
 Concurrency limits steps, not whole runs. To keep a polisher on one customer, all supplies are
 gathered before `polish-pair` starts, so its steps run back to back with nothing to wait for.
