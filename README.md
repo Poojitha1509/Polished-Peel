@@ -4,7 +4,8 @@ Two polishers and twelve workflow primitives shine one pair of shoes.
 
 **Try it:** https://polished-peel.vercel.app
 
-**Code tour:** [where and why each primitive is used](#the-twelve-primitives-where-and-why)
+**Look inside:** [architecture](#architecture) · [UML sequence diagram](#uml-sequence-diagram-one-customers-visit) ·
+[where and why each primitive is used](#the-twelve-primitives-where-and-why)
 
 Built for [12 Days of Weird Workflows](https://www.inngest.com/12-days-of-workflows) by Inngest and CodeTV.
 
@@ -28,24 +29,112 @@ come from live Inngest runs over Inngest Realtime. There is no database.
 Add a customer without a code to see the payment step. Press **Add 3 auto walk-ins** to see lines,
 turns and priority; walk-ins approve and pay by themselves. Then bring a Croc, or leave barefoot halfway through.
 
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph browser["Judge's browser"]
+    ui["Banana shop<br/>React + SVG"]
+  end
+
+  subgraph vercel["Vercel: Next.js app"]
+    shop["/api/shop<br/>checks clicks, sends events"]
+    token["/api/token<br/>gives access to one shop's news"]
+    serve["/api/inngest<br/>runs the workflow steps"]
+  end
+
+  subgraph cloud["Inngest"]
+    events["Events"]
+    engine["Engine<br/>queues, retries, sleeps, waits,<br/>concurrency, priority, batching"]
+    realtime["Realtime<br/>one channel per shop"]
+    scores["Experiments and scores"]
+  end
+
+  ui -->|"button clicks"| shop
+  shop -->|"send event"| events
+  events --> engine
+  engine <-->|"call a step, save its result"| serve
+  serve -->|"send more events"| events
+  serve -->|"publish shop news"| realtime
+  serve -->|"which knot held"| scores
+  ui -->|"ask for a token"| token
+  realtime -->|"live updates"| ui
+```
+
+There is no database. Inngest stores the state of every run, and each visitor gets a random shop ID that
+keeps their customers, queues and live updates separate from everyone else's.
+
+## UML sequence diagram: one customer's visit
+
+Each box along the top is a separate Inngest function, apart from the customer (you).
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor C as Customer
+  participant V as serve-customer
+  participant K as stock-room
+  participant F as fetch-supply
+  participant B as restock-shelf
+  participant P as polish-pair
+  participant L as score-laces
+
+  C->>V: customer/arrived
+  V->>V: inspect-shoes
+
+  alt Shoes are Crocs
+    V--xC: Turned away (NonRetriableError)
+  else Shoes can be shined
+    opt Polish shelf is empty
+      V->>K: invoke
+      Note over K: Throttled to 3 per 15s<br/>Door sticks, retry in 2s
+      K-->>V: 3 bottles of polish
+    end
+
+    par Fan-out, one run each for polish, cloth, brush and laces
+      V->>F: supplies/needed
+      Note over F: A dropped cloth is retried alone
+      F-->>V: supplies/fetched
+      F-->>B: supplies/fetched
+    end
+    Note over B: Batches 5 supplies or 8s
+
+    loop Until approved, up to 3 rounds
+      V->>P: invoke
+      Note over P: 1 customer per polisher<br/>Appointments go first
+      P->>P: scrub, buff, polish
+      P-->>V: Polished
+      V->>V: sleep 4s while the fan dries the shoes
+      V->>C: Approve the shine?
+      C-->>V: customer/reviewed
+    end
+
+    V->>V: Experiment picks a knot, laces are tied
+    V-)L: defer the scorer
+
+    opt No appointment
+      V->>C: One pretend dollar, please
+      C-->>V: customer/paid
+    end
+    V->>V: box-and-shelve
+
+    L->>C: Did the laces hold?
+    C-->>L: customer/laces-reported
+    L->>L: Score the knot
+  end
+```
+
+Three things can happen outside this main path:
+
+- **Leaving barefoot:** `customer/left-barefoot` cancels the visit and any stock room, supply or polishing run still
+  going. `barefoot-exit` then says goodbye.
+- **MORE SHINE:** each click sends `customer/more-shine`, and `extra-shine` debounces them into one extra coat.
+- **Auto walk-ins:** they leave once their shoes are dry, skipping approval, laces and payment.
+
 ## The twelve primitives: where and why
 
-All of the workflow code is in [`inngest/functions.ts`](inngest/functions.ts). One customer's visit
-moves through it like this:
-
-```
-customer/arrived
-  └─ serve-customer
-       ├─ inspect-shoes ............ fail fast on Crocs
-       ├─ invoke stock-room ........ only if the polish shelf is empty (throttled)
-       ├─ fan out 4 × fetch-supply . the used supplies are restocked in batches
-       ├─ invoke polish-pair ....... one customer per polisher, appointments first
-       ├─ sleep 4s ................. the fan dries the shoes
-       ├─ wait for approval ........ "redo" goes back to polish-pair, up to 3 rounds
-       ├─ experiment ............... which knot?
-       ├─ wait for payment ......... skipped for prepaid appointments
-       └─ score-laces (deferred) ... did the knot hold?
-```
+All of the workflow code is in [`inngest/functions.ts`](inngest/functions.ts). The numbers match the
+bulbs in the shop, from left to right.
 
 ### 1. Durable steps
 - **Where:** `step.run` in every function. The clearest example is `take-from-shelf` in `fetch-supply`.
