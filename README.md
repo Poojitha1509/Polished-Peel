@@ -1,8 +1,6 @@
 # Polished Peel
 
-Two polishers and twelve workflow primitives shine one pair of shoes.
-
-**Try it:** https://polished-peel.vercel.app
+**Deployed URL:** https://polished-peel.vercel.app
 
 **Look inside:** [architecture](#architecture) · [UML sequence diagram](#uml-sequence-diagram-one-customers-visit) ·
 [where and why each primitive is used](#the-twelve-primitives-where-and-why)
